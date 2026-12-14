@@ -1,0 +1,16 @@
+CACHE MANIFEST
+# Modo sin conexión para Chrome muy antiguo (sin service worker).
+# version 72de4b2dde
+
+CACHE:
+index.html
+css/styles.css
+js/config.js
+js/app.js
+manifest.webmanifest
+icons/icon.svg
+icons/icon-192.png
+icons/icon-512.png
+
+NETWORK:
+*
