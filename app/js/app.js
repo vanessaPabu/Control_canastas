@@ -384,6 +384,7 @@
           db.viajes.push({
             id: d.id,
             sedeId: d.sedeId,
+            destinoSedeId: d.destinoSedeId || null,
             rutaId: d.rutaId,
             rutaNombre: d.rutaNombre,
             estado: 'en_ruta',
@@ -502,9 +503,18 @@
     if (sesion.rol !== 'admin') return m === 'registrar';
     return !sesion.modulos || sesion.modulos.indexOf(m) >= 0;
   }
+  var enSedeViaje = function enSedeViaje(v) {
+    return !S.sede || v.sedeId === S.sede || v.destinoSedeId === S.sede;
+  };
+  var salidaEnSede = function salidaEnSede(v) {
+    return !S.sede || v.sedeId === S.sede;
+  };
+  var llegadaEnSede = function llegadaEnSede(v) {
+    return !S.sede || (v.destinoSedeId || v.sedeId) === S.sede;
+  };
   var viajesValidos = function viajesValidos() {
     return db.viajes.filter(function (v) {
-      return !v.anulado && enSede(v);
+      return !v.anulado && enSedeViaje(v);
     });
   };
   var abiertos = function abiertos() {
@@ -512,10 +522,14 @@
       return v.estado === 'en_ruta';
     });
   };
-  var abiertoDeRuta = function abiertoDeRuta(rutaId) {
+  function abiertoDeRuta(rutaId, sede) {
+    var sd = sede === undefined ? S.sede : sede;
     return db.viajes.find(function (v) {
-      return !v.anulado && v.estado === 'en_ruta' && v.rutaId === rutaId;
+      return !v.anulado && v.estado === 'en_ruta' && v.rutaId === rutaId && (!sd || v.sedeId === sd);
     });
+  }
+  var puedeRutas = function puedeRutas() {
+    return esGeneral() && tieneModulo('configuracion');
   };
   var quien = function quien() {
     return {
@@ -620,17 +634,19 @@
       };
       var base = tot('cantidad'),
         perdidas = tot('perdidas'),
-        sobrantes = tot('sobrantes');
+        sobrantes = tot('sobrantes'),
+        traslados = tot('recibidas') - tot('enviadas');
       var fechas = ft.map(function (i) {
         return i.fecha;
       }).filter(Boolean).sort();
-      var total = base - perdidas + sobrantes,
+      var total = base - perdidas + sobrantes + traslados,
         ruta = enRuta[t.id] || 0;
       return {
         t: t,
         base: base,
         perdidas: perdidas,
         sobrantes: sobrantes,
+        traslados: traslados,
         total: total,
         enRuta: ruta,
         enSede: total - ruta,
@@ -650,7 +666,7 @@
       return d >= desde && d <= hasta;
     };
     return db.viajes.filter(function (v) {
-      return enSede(v) && (enRango(v.fechaSalida) || enRango(v.fechaLlegada));
+      return enSedeViaje(v) && (enRango(v.fechaSalida) || enRango(v.fechaLlegada));
     });
   }
   var remoto = {};
@@ -695,17 +711,15 @@
     };
   }
   var sincronizando = null,
-    otraVez = false;
+    siguiente = null;
   function _sincronizar() {
     if (!token || !configurado()) return Promise.resolve();
     if (sincronizando) {
-      otraVez = true;
-      return sincronizando.then(function () {
-        if (otraVez) {
-          otraVez = false;
-          return _sincronizar();
-        }
+      if (!siguiente) siguiente = sincronizando.then(function () {
+        siguiente = null;
+        return _sincronizar();
       });
+      return siguiente;
     }
     red.estado = 'sincronizando';
     pintarEstado();
@@ -829,7 +843,7 @@
     var activo = document.activeElement;
     var escribiendo = activo && /^(INPUT|TEXTAREA|SELECT)$/.test(activo.tagName);
     if (escribiendo || !$('#modal').hidden) return;
-    if (S.view === 'registrar' && S.reg.rutaId && !S.reg.resultado) return;
+    if (S.view === 'registrar' && (S.reg.rutaId || S.reg.traslado || S.reg.viajeId) && !S.reg.resultado) return;
     render();
   }
   function pintarEstado() {
@@ -1000,6 +1014,9 @@
     S.reg = {
       rutaId: null,
       busca: '',
+      traslado: false,
+      destinoId: '',
+      viajeId: null,
       mov: null,
       cant: {},
       avisoDif: false,
@@ -1173,12 +1190,17 @@
       return pantallaCentro('<h1>Sin conexión</h1><div class="aviso err">' + esc(a.mensaje) + '</div>' + '<p>Para activar este equipo por primera vez se necesita internet.</p><button class="btn primary big block" data-act="reintentarActivacion">Reintentar</button>');
     }
     if (!a.configurado) {
-      return '<div class="login-wrap"><div class="card login-card setup-card"><img class="logo" src="icons/icon.svg" alt="">' + '<h1>Bienvenido</h1><p class="muted">Configuración inicial: cree la sede y el usuario administrador.</p>' + '<form data-form="setup" autocomplete="off">' + '<label>Nombre de la primera sede<input name="sede" placeholder="Ej: Sede Principal"><span class="help">Luego podrá crear más sedes en Configuración.</span></label>' + '<label>Cédula del administrador<input name="cedula" type="tel"></label>' + '<label>Nombre completo<input name="nombre"></label>' + '<label>Clave (mínimo 4)<input name="clave" type="password"></label>' + '<label>Repita la clave<input name="clave2" type="password"></label>' + '<label>Nombre de este equipo<input name="equipo" placeholder="Ej: PC oficina"></label>' + '<button class="btn primary big block">Crear y empezar</button></form></div></div>';
+      return '<div class="login-wrap"><div class="card login-card setup-card"><img class="logo" src="icons/icon.svg" alt="">' + '<h1>Bienvenido</h1><p class="muted">Configuración inicial: cree la sede y el usuario administrador.</p>' + '<form data-form="setup" autocomplete="off">' + '<label>Nombre de la primera sede<input name="sede" placeholder="Ej: Sede Principal"><span class="help">Luego podrá crear más sedes en Configuración.</span></label>' + '<label>Cédula del administrador<input name="cedula" type="tel"></label>' + '<label>Nombre completo<input name="nombre"></label>' + '<label>Clave (mínimo 4)<input name="clave" type="password"></label>' + '<label>Repita la clave<input name="clave2" type="password"></label>' + '<button class="btn primary big block">Crear y empezar</button></form></div></div>';
     }
-    return pantallaCentro('<h1>Activar este equipo</h1>' + '<p>Un <b>administrador</b> debe autorizar este celular o terminal una sola vez.</p>' + '<form data-form="activar" autocomplete="off">' + '<label>Nombre de este equipo<input name="equipo" placeholder="Ej: Terminal RF portería"></label>' + '<label>Cédula del administrador<input name="cedula" type="tel"></label>' + '<label>Clave del administrador<input name="clave" type="password"></label>' + '<div id="sedeEquipoBox" hidden></div>' + '<button class="btn primary big block">Activar equipo</button></form>');
+    return pantallaCentro('<h1>Activar este equipo</h1>' + '<p>Un <b>administrador</b> debe autorizar este celular o terminal una sola vez.</p>' + '<form data-form="activar" autocomplete="off">' + '<label>Cédula del administrador<input name="cedula" type="tel"></label>' + '<label>Clave del administrador<input name="clave" type="password"></label>' + '<div id="sedeEquipoBox" hidden></div>' + '<button class="btn primary big block">Activar equipo</button></form>');
   }
   function vLogin() {
-    return pantallaCentro('<h1>Control de Canastas</h1><p class="muted">' + esc(db.dispositivoSede ? nombreSede(db.dispositivoSede) : 'Todas las sedes') + '</p>' + '<form data-form="login" autocomplete="off">' + '<label>Número de cédula<input name="cedula" type="tel" placeholder="Digite su cédula"></label>' + '<div id="claveBox" hidden><label>Clave<input name="clave" type="password"></label></div>' + '<button class="btn primary big block">Ingresar</button></form>' + '<p class="estado-login"><button type="button" id="estadoRed" class="estado-red" data-act="sincronizar"></button></p>' + '<p class="muted pie">Equipo: ' + esc(db.dispositivo) + '</p>');
+    return pantallaCentro('<h1>Control de Canastas</h1><p class="muted">' + esc(db.dispositivoSede ? nombreSede(db.dispositivoSede) : 'Todas las sedes') + '</p>' + '<form data-form="login" autocomplete="off">' + '<label>Número de cédula<input name="cedula" type="tel" placeholder="Digite su cédula"></label>' + '<div id="claveBox" hidden><label>Clave<input name="clave" type="password"></label></div>' + '<button class="btn primary big block">Ingresar</button></form>' + '<p class="estado-login"><button type="button" id="estadoRed" class="estado-red" data-act="sincronizar"></button></p>');
+  }
+  function nombreEquipo() {
+    var ua = navigator.userAgent || '';
+    var tipo = /Android/i.test(ua) ? /Mobile/i.test(ua) ? 'Celular Android' : 'Terminal Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iPhone / iPad' : /Windows/i.test(ua) ? 'PC Windows' : /Macintosh/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Equipo Linux' : 'Equipo';
+    return tipo + ' · ' + fmtFecha(nowISO());
   }
   function vRegistrar() {
     var r = S.reg;
@@ -1198,38 +1220,80 @@
       }).join('') + '</select></label>' + fin;
     }
     var rutas = db.rutas.filter(function (x) {
-      return x.activo && x.sedeId === S.sede;
+      return x.activo;
     }).sort(porNombre);
-    if (!rutas.length) {
-      return h + '</div>' + vacio('🛣', 'No hay rutas creadas', tieneModulo('configuracion') ? 'Cree las rutas de esta sede en Configuración → Rutas.' : 'Pida al administrador que cree las rutas de esta sede.') + (tieneModulo('configuracion') ? '<div class="acciones centro"><button class="btn primary" data-act="irConfig" data-c="rutas">Crear rutas</button></div>' : '') + '</section>';
+    var otrasSedes = sedesActivas().filter(function (s) {
+      return s.id !== S.sede;
+    });
+    var porRecibir = db.viajes.filter(function (v) {
+      return !v.anulado && v.estado === 'en_ruta' && v.destinoSedeId === S.sede;
+    }).sort(function (a, b) {
+      return a.fechaSalida < b.fechaSalida ? -1 : 1;
+    });
+    var elegido = r.rutaId || r.traslado || r.viajeId;
+    if (!elegido && porRecibir.length) {
+      h += '<div class="campo recibir"><span class="lbl">🚚 Traslados por recibir (' + porRecibir.length + ')</span><div class="bs-lista">' + porRecibir.map(function (v) {
+        return '<button type="button" class="bs-item" data-act="recibirTraslado" data-id="' + v.id + '">' + '<span class="bs-nom">Desde ' + esc(nombreSede(v.sedeId)) + '<small>Salió ' + fmtFecha(v.fechaSalida) + ' · ' + esc(v.salidaPor.nombre) + (db.config.mostrarSalida ? ' · ' + sum(v.salida) + ' canastas' : '') + '</small></span><span class="chip warn">Por recibir</span></button>';
+      }).join('') + '</div></div>';
     }
-    var ruta = r.rutaId ? rutaPorId(r.rutaId) : null;
-    if (!ruta) {
-      return h + '<div class="campo">' + lbl('Ruta *') + '<div class="buscador"><input type="text" id="buscaRuta" data-in="buscaRuta" value="' + esc(r.busca) + '" placeholder="🔍 Escriba para buscar la ruta…" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Buscar ruta">' + '<button type="button" class="bs-x" data-act="borrarBusca" aria-label="Borrar búsqueda"' + (r.busca ? '' : ' hidden') + '>×</button></div>' + '<div class="bs-lista" id="bsLista">' + listaRutas(rutas, r.busca) + '</div></div>' + fin;
+    if (!r.rutaId && !r.viajeId && otrasSedes.length) {
+      h += '<label class="check-traslado' + (r.traslado ? ' activo' : '') + '"><input type="checkbox" data-chg="trasladoReg"' + (r.traslado ? ' checked' : '') + '>' + '<span><b>🚚 Traslado a otra sede</b><small>Las canastas se envían a otra sede y allá registran la llegada</small></span></label>';
     }
-    var ab = abiertoDeRuta(ruta.id);
-    h += '<div class="campo">' + lbl('Ruta *') + '<div class="ruta-elegida"><div class="re-txt"><strong>' + esc(ruta.nombre) + '</strong>' + (ruta.codigo || ruta.descripcion ? '<small>' + esc([ruta.codigo, ruta.descripcion].filter(Boolean).join(' · ')) + '</small>' : '') + '<span class="chip ' + (ab ? 'warn' : 'ok') + '">' + (ab ? 'En ruta' : 'En sede') + '</span></div>' + '<button type="button" class="btn small" data-act="cambiarRutaB">Cambiar</button></div></div>';
-    if (r.mov === 'salida' && ab || r.mov === 'llegada' && !ab) r.mov = null;
-    var botonMov = function botonMov(m, ico, tit, sub, subNo, habil) {
-      return '<button type="button" class="mov-opc ' + m + (r.mov === m ? ' sel' : '') + '" data-act="elegirMovB" data-mov="' + m + '"' + (habil ? '' : ' disabled') + ' aria-pressed="' + (r.mov === m) + '">' + '<span class="mo-ico">' + (r.mov === m ? '✓' : ico) + '</span><span class="mo-tit">' + tit + '</span><span class="mo-sub">' + (habil ? sub : subNo) + '</span></button>';
-    };
-    h += '<div class="campo">' + lbl('Movimiento *') + '<div class="mov-opciones">' + botonMov('salida', '↑', 'SALIDA', 'Sale a la ruta', 'Ya está en ruta', !ab) + botonMov('llegada', '↓', 'LLEGADA', 'Entra a la sede', 'Primero la salida', !!ab) + '</div>' + '<span class="help">' + (ab ? 'Esta ruta salió ' + fmtFecha(ab.fechaSalida) + ' (registró ' + esc(ab.salidaPor.nombre) + '). Registre su llegada.' : 'Esta ruta está en la sede. Registre su salida.') + '</span></div>';
-    if (!r.mov) return h + fin;
+    var vj = null;
+    if (r.traslado) {
+      h += '<label class="campo">' + lbl('Sede destino *') + '<select data-chg="destinoReg" id="selDestino"><option value="">— ¿A qué sede van? —</option>' + otrasSedes.map(function (s) {
+        return '<option value="' + s.id + '"' + (r.destinoId === s.id ? ' selected' : '') + '>' + esc(s.nombre) + '</option>';
+      }).join('') + '</select>' + (r.destinoId ? '<span class="help">Salen de <b>' + esc(nombreSede(S.sede)) + '</b> hacia <b>' + esc(nombreSede(r.destinoId)) + '</b>. ' + esc(nombreSede(r.destinoId)) + ' registra la llegada y el conteo.</span>' : '') + '</label>';
+      if (!r.destinoId) return h + fin;
+      r.mov = 'salida';
+    } else if (r.viajeId) {
+      vj = viajeLlegada();
+      if (!vj) {
+        resetReg();
+        return vRegistrar();
+      }
+      h += '<div class="campo">' + lbl('Traslado que llega') + '<div class="ruta-elegida"><div class="re-txt"><strong>Desde ' + esc(nombreSede(vj.sedeId)) + '</strong>' + '<small>Salió ' + fmtFecha(vj.fechaSalida) + ' · registró ' + esc(vj.salidaPor.nombre) + '</small><span class="chip warn">Por recibir</span></div>' + '<button type="button" class="btn small" data-act="cambiarRutaB">Cambiar</button></div></div>';
+      r.mov = 'llegada';
+    } else {
+      var ruta = r.rutaId ? rutaPorId(r.rutaId) : null;
+      if (!ruta) {
+        if (!rutas.length) {
+          return h + '</div>' + vacio('🛣', 'No hay rutas creadas', puedeRutas() ? 'Cree las rutas en Configuración → Rutas.' : 'Pida al administrador que cree las rutas.') + (puedeRutas() ? '<div class="acciones centro"><button class="btn primary" data-act="irConfig" data-c="rutas">Crear rutas</button></div>' : '') + '</section>';
+        }
+        return h + '<div class="campo">' + lbl('Ruta *') + '<div class="buscador"><input type="text" id="buscaRuta" data-in="buscaRuta" value="' + esc(r.busca) + '" placeholder="🔍 Escriba para buscar la ruta…" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Buscar ruta">' + '<button type="button" class="bs-x" data-act="borrarBusca" aria-label="Borrar búsqueda"' + (r.busca ? '' : ' hidden') + '>×</button></div>' + '<div class="bs-lista" id="bsLista">' + listaRutas(rutas, r.busca) + '</div></div>' + fin;
+      }
+      var ab = abiertoDeRuta(ruta.id);
+      h += '<div class="campo">' + lbl('Ruta *') + '<div class="ruta-elegida"><div class="re-txt"><strong>' + esc(ruta.nombre) + '</strong>' + (ruta.codigo || ruta.descripcion ? '<small>' + esc([ruta.codigo, ruta.descripcion].filter(Boolean).join(' · ')) + '</small>' : '') + '<span class="chip ' + (ab ? 'warn' : 'ok') + '">' + (ab ? 'En ruta' : 'En sede') + '</span></div>' + '<button type="button" class="btn small" data-act="cambiarRutaB">Cambiar</button></div></div>';
+      if (r.mov === 'salida' && ab || r.mov === 'llegada' && !ab) r.mov = null;
+      var botonMov = function botonMov(m, ico, tit, sub, subNo, habil) {
+        return '<button type="button" class="mov-opc ' + m + (r.mov === m ? ' sel' : '') + '" data-act="elegirMovB" data-mov="' + m + '"' + (habil ? '' : ' disabled') + ' aria-pressed="' + (r.mov === m) + '">' + '<span class="mo-ico">' + (r.mov === m ? '✓' : ico) + '</span><span class="mo-tit">' + tit + '</span><span class="mo-sub">' + (habil ? sub : subNo) + '</span></button>';
+      };
+      h += '<div class="campo">' + lbl('Movimiento *') + '<div class="mov-opciones">' + botonMov('salida', '↑', 'SALIDA', 'Sale a la ruta', 'Ya está en ruta', !ab) + botonMov('llegada', '↓', 'LLEGADA', 'Entra a la sede', 'Primero la salida', !!ab) + '</div>' + '<span class="help">' + (ab ? 'Esta ruta salió ' + fmtFecha(ab.fechaSalida) + ' (registró ' + esc(ab.salidaPor.nombre) + '). Registre su llegada.' : 'Esta ruta está en la sede. Registre su salida.') + '</span></div>';
+      if (!r.mov) return h + fin;
+      vj = ab;
+    }
     var mostrar = !!db.config.mostrarSalida;
     if (r.mov === 'salida') {
-      h += '<div class="campo">' + lbl('Cantidad EXACTA de canastas que salen *') + '<table class="cant-tabla"><tbody>' + tiposActivos().map(function (t) {
+      h += '<div class="campo">' + lbl('Cantidad EXACTA de canastas que ' + (r.traslado ? 'se trasladan' : 'salen') + ' *') + '<table class="cant-tabla"><tbody>' + tiposActivos().map(function (t) {
         return '<tr><td class="tipo">' + esc(t.nombre) + '</td><td class="num">' + stepper(t.id, r.cant[t.id]) + '</td></tr>';
       }).join('') + '</tbody></table>' + '<div class="total-bar"><span>Total que sale</span><span><strong id="totalCant">' + sum(limpiarCant(r.cant)) + '</strong> canastas</span></div></div>';
     } else {
-      var tipos = tiposPara(ab.salida);
-      var verNov = r.avisoDif || mostrar && hayDiferenciaActual(ab) && sum(limpiarCant(r.cant)) > 0;
-      h += '<div class="campo">' + lbl('Canastas que LLEGARON *') + (mostrar ? '<span class="help">Salieron ' + sum(ab.salida) + ' canastas.</span>' : '<span class="help">Cuéntelas y digite lo que llegó.</span>') + '<table class="cant-tabla"><thead><tr><th>Tipo</th>' + (mostrar ? '<th class="num">Salieron</th>' : '') + '<th class="num">Llegaron</th>' + (mostrar ? '<th class="num">Dif.</th>' : '') + '</tr></thead><tbody>' + tipos.map(function (t) {
-        return '<tr><td class="tipo">' + esc(t.nombre) + '</td>' + (mostrar ? '<td class="num salieron">' + (ab.salida[t.id] || 0) + '</td>' : '') + '<td class="num">' + stepper(t.id, r.cant[t.id]) + '</td>' + (mostrar ? '<td class="num"><span class="dif" id="dif-' + t.id + '"></span></td>' : '') + '</tr>';
+      var tipos = tiposPara(vj.salida);
+      var verNov = r.avisoDif || mostrar && hayDiferenciaActual(vj) && sum(limpiarCant(r.cant)) > 0;
+      h += '<div class="campo">' + lbl('Canastas que LLEGARON *') + (mostrar ? '<span class="help">Salieron ' + sum(vj.salida) + ' canastas.</span>' : '<span class="help">Cuéntelas y digite lo que llegó.</span>') + '<table class="cant-tabla"><thead><tr><th>Tipo</th>' + (mostrar ? '<th class="num">Salieron</th>' : '') + '<th class="num">Llegaron</th>' + (mostrar ? '<th class="num">Dif.</th>' : '') + '</tr></thead><tbody>' + tipos.map(function (t) {
+        return '<tr><td class="tipo">' + esc(t.nombre) + '</td>' + (mostrar ? '<td class="num salieron">' + (vj.salida[t.id] || 0) + '</td>' : '') + '<td class="num">' + stepper(t.id, r.cant[t.id]) + '</td>' + (mostrar ? '<td class="num"><span class="dif" id="dif-' + t.id + '"></span></td>' : '') + '</tr>';
       }).join('') + '</tbody></table>' + '<div class="total-bar"><span>Total que llegó: <strong id="totalCant">' + sum(limpiarCant(r.cant)) + '</strong></span><span id="difResumen"></span></div></div>' + '<div class="nov-box" id="novBox"' + (verNov ? '' : ' hidden') + '>' + '<p class="alerta">⚠ ' + (mostrar ? 'Hay diferencia entre lo que salió y lo que llegó. Explique por qué.' : 'El conteo NO coincide con lo que salió. Vuelva a contar. Si el conteo es correcto, explique la novedad.') + '</p>' + '<label class="campo">' + lbl('Motivo de la novedad *') + '<select data-in="motivo"><option value="">— Seleccione el motivo —</option>' + motivosActivos().map(function (m) {
         return '<option value="' + m.id + '"' + (r.motivoId === m.id ? ' selected' : '') + '>' + esc(m.nombre) + '</option>';
       }).join('') + '</select></label>' + '<label class="campo">' + lbl('Observación: ¿por qué no llegaron? *') + '<textarea data-in="obs" rows="3" placeholder="Ej: El cliente Tienda La 14 se quedó con 2 canastas grandes">' + esc(r.obs) + '</textarea>' + '<span class="help" id="obsCont"></span></label>' + '</div>';
     }
-    return h + '</div><div class="acciones"><button class="btn ghost" data-act="nuevoRegistro">Limpiar</button>' + '<button class="btn primary big" data-act="' + (r.mov === 'salida' ? 'guardarSalida' : 'guardarLlegada') + '">' + (r.mov === 'salida' ? 'Registrar salida' : 'Registrar llegada') + '</button></div></section>';
+    var txtBoton = r.mov === 'salida' ? r.traslado ? 'Registrar traslado' : 'Registrar salida' : r.viajeId ? 'Registrar recepción' : 'Registrar llegada';
+    return h + '</div><div class="acciones"><button class="btn ghost" data-act="nuevoRegistro">Limpiar</button>' + '<button class="btn primary big" data-act="' + (r.mov === 'salida' ? 'guardarSalida' : 'guardarLlegada') + '">' + txtBoton + '</button></div></section>';
+  }
+  function viajeLlegada() {
+    if (S.reg.viajeId) return db.viajes.find(function (v) {
+      return v.id === S.reg.viajeId && !v.anulado && v.estado === 'en_ruta';
+    }) || null;
+    return S.reg.rutaId ? abiertoDeRuta(S.reg.rutaId) : null;
   }
   function stepper(tid, val) {
     return '<div class="stepper"><button type="button" class="st-btn" data-act="step" data-t="' + tid + '" data-d="-1" aria-label="Restar uno">−</button>' + '<input type="number" min="0" max="99999" step="1" pattern="[0-9]*" data-in="cant" data-t="' + tid + '" value="' + (val || 0) + '" aria-label="Cantidad">' + '<button type="button" class="st-btn" data-act="step" data-t="' + tid + '" data-d="1" aria-label="Sumar uno">+</button></div>';
@@ -1267,8 +1331,42 @@
   }
   function rutasDeSede() {
     return db.rutas.filter(function (x) {
-      return x.activo && x.sedeId === S.sede;
+      return x.activo;
     }).sort(porNombre);
+  }
+  function guardarTraslado() {
+    var dest = S.reg.destinoId,
+      origen = S.sede;
+    if (!dest) {
+      toast('Seleccione la sede destino', 'error');
+      return;
+    }
+    var cant = limpiarCant(S.reg.cant);
+    if (!sum(cant)) {
+      toast('Digite la cantidad de canastas que se trasladan', 'error');
+      enfocarPaso();
+      return;
+    }
+    var nom = 'Traslado ' + nombreSede(origen) + ' → ' + nombreSede(dest);
+    confirmar('Confirmar traslado', '<dl class="resumen-reg"><dt>Sale de</dt><dd>' + esc(nombreSede(origen)) + '</dd><dt>Va para</dt><dd><b>' + esc(nombreSede(dest)) + '</b></dd>' + '<dt>Movimiento</dt><dd>🚚 TRASLADO</dd><dt>Registra</dt><dd><b>' + esc(sesion.nombre) + '</b> · CC ' + esc(sesion.cedula) + '</dd></dl>' + tablaCant(cant) + '<p class="espacio-v">' + esc(nombreSede(dest)) + ' registrará la llegada y el conteo. ¿Los datos son correctos? Después no se pueden modificar.</p>', 'Sí, registrar traslado', function () {
+      var id = uuid();
+      agregarOp('salida', {
+        id: id,
+        sedeId: origen,
+        destinoSedeId: dest,
+        rutaId: null,
+        rutaNombre: nom,
+        salida: cant,
+        fechaSalida: nowISO(),
+        salidaPor: quien()
+      });
+      S.reg.resultado = {
+        tipo: 'salida',
+        viajeId: id
+      };
+      render();
+      window.scrollTo(0, 0);
+    });
   }
   function enfocarPaso() {
     var el = $('.stepper input');
@@ -1295,7 +1393,7 @@
     var tot = $('#totalCant');
     if (tot) tot.textContent = sum(limpiarCant(S.reg.cant));
     if (S.reg.mov !== 'llegada') return;
-    var v = abiertoDeRuta(S.reg.rutaId);
+    var v = viajeLlegada();
     if (!v) return;
     var mostrar = !!db.config.mostrarSalida;
     var dif = diferencia({
@@ -1353,7 +1451,7 @@
     var enviado = !cola.some(function (op) {
       return op.datos && op.datos.id === v.id && op.tipo === res.tipo;
     });
-    return '<section class="card comprobante"><div class="check-ico' + (nov ? ' warn' : '') + '">' + (nov ? '!' : '✓') + '</div>' + '<h2>' + (esSalida ? 'Salida registrada' : nov ? 'Llegada registrada CON NOVEDAD' : 'Llegada registrada sin novedad') + '</h2>' + '<p>' + (enviado ? '<span class="chip ok">✓ Enviado al servidor</span>' : '<span class="chip warn">⏳ Guardado en el equipo. Se enviará cuando haya conexión.</span>') + '</p>' + '<dl><dt>Sede</dt><dd>' + esc(nombreSede(v.sedeId)) + '</dd><dt>Ruta</dt><dd>' + esc(v.rutaNombre) + '</dd><dt>Fecha</dt><dd>' + fmtFecha(esSalida ? v.fechaSalida : v.fechaLlegada) + '</dd>' + '<dt>Registró</dt><dd>' + esc(sesion.nombre) + ' · CC ' + esc(sesion.cedula) + '</dd>' + (nov ? '<dt>Motivo</dt><dd>' + esc(v.novedad.motivo) + '</dd><dt>Observación</dt><dd>' + esc(v.novedad.observacion) + '</dd>' : '') + '</dl>' + '<div class="espacio-v">' + (esSalida ? tablaCant(v.salida) : tablaCant(v.salida, v.llegada, !!db.config.mostrarSalida || esAdmin())) + '</div>' + '<div class="acciones centro"><button class="btn" data-act="salir">Cerrar sesión</button><button class="btn primary big" data-act="nuevoRegistro">Registrar otro movimiento</button></div></section>';
+    return '<section class="card comprobante"><div class="check-ico' + (nov ? ' warn' : '') + '">' + (nov ? '!' : '✓') + '</div>' + '<h2>' + (esSalida ? v.destinoSedeId ? 'Traslado registrado' : 'Salida registrada' : (v.destinoSedeId ? 'Traslado recibido' : 'Llegada registrada') + (nov ? ' CON NOVEDAD' : ' sin novedad')) + '</h2>' + '<p>' + (enviado ? '<span class="chip ok">✓ Enviado al servidor</span>' : '<span class="chip warn">⏳ Guardado en el equipo. Se enviará cuando haya conexión.</span>') + '</p>' + '<dl><dt>Sede</dt><dd>' + esc(nombreSede(v.sedeId)) + '</dd>' + (v.destinoSedeId ? '<dt>Destino</dt><dd>' + esc(nombreSede(v.destinoSedeId)) + '</dd>' : '<dt>Ruta</dt><dd>' + esc(v.rutaNombre) + '</dd>') + '<dt>Fecha</dt><dd>' + fmtFecha(esSalida ? v.fechaSalida : v.fechaLlegada) + '</dd>' + '<dt>Registró</dt><dd>' + esc(sesion.nombre) + ' · CC ' + esc(sesion.cedula) + '</dd>' + (nov ? '<dt>Motivo</dt><dd>' + esc(v.novedad.motivo) + '</dd><dt>Observación</dt><dd>' + esc(v.novedad.observacion) + '</dd>' : '') + '</dl>' + '<div class="espacio-v">' + (esSalida ? tablaCant(v.salida) : tablaCant(v.salida, v.llegada, !!db.config.mostrarSalida || esAdmin())) + '</div>' + '<div class="acciones centro"><button class="btn" data-act="salir">Cerrar sesión</button><button class="btn primary big" data-act="nuevoRegistro">Registrar otro movimiento</button></div></section>';
   }
   function eventosDe(viajes) {
     var ev = [];
@@ -1392,10 +1490,10 @@
       return !v.anulado;
     });
     var salieron = validos.filter(function (v) {
-      return dayKey(v.fechaSalida) === f;
+      return salidaEnSede(v) && dayKey(v.fechaSalida) === f;
     });
     var llegaron = validos.filter(function (v) {
-      return v.estado === 'cerrado' && dayKey(v.fechaLlegada) === f;
+      return llegadaEnSede(v) && v.estado === 'cerrado' && dayKey(v.fechaLlegada) === f;
     });
     var ab = abiertos().sort(function (a, b) {
       return a.fechaSalida < b.fechaSalida ? -1 : 1;
@@ -1411,32 +1509,36 @@
     };
     var pend = novedadesPendientes();
     var horasAlerta = Number(db.config.horasAlerta) || 0;
-    var idsRuta = mapa(salieron.concat(llegaron).map(function (v) {
-      return v.rutaId;
-    }));
+    var claveRuta = function claveRuta(v) {
+      return v.rutaId || 'T|' + v.sedeId + '|' + v.destinoSedeId;
+    };
+    var idsRuta = mapa(salieron.concat(llegaron).map(claveRuta));
     var porRuta = Object.keys(idsRuta).map(function (id) {
       var s = salieron.filter(function (v) {
-          return v.rutaId === id;
+          return claveRuta(v) === id;
         }),
         l = llegaron.filter(function (v) {
-          return v.rutaId === id;
-        });
+          return claveRuta(v) === id;
+        }),
+        uno = s.concat(l)[0];
       return {
-        nombre: (rutaPorId(id) || s.concat(l)[0]).nombre || s.concat(l)[0].rutaNombre,
+        nombre: (rutaPorId(id) || {}).nombre || uno.rutaNombre,
         despachos: s.length,
         sal: sum(sumaPorTipo(s, 'salida')),
         lle: sum(sumaPorTipo(l, 'llegada')),
         falt: l.reduce(function (a, v) {
           return a + faltantesDe(v);
         }, 0),
-        abierta: !!abiertoDeRuta(id)
+        abierta: id.indexOf('T|') === 0 ? abiertos().some(function (v) {
+          return claveRuta(v) === id;
+        }) : !!abiertoDeRuta(id)
       };
     }).sort(porNombre);
     var rojo = function rojo(n) {
       return n ? '<b class="rojo">' + n + '</b>' : '0';
     };
     var ev = eventosDe(validos).filter(function (e) {
-      return dayKey(e.fecha) === f;
+      return dayKey(e.fecha) === f && (e.tipo === 'salida' ? salidaEnSede(e.v) : llegadaEnSede(e.v));
     });
     return cab + (rg.aviso ? '<div class="aviso warn">' + esc(rg.aviso) + '</div>' : '') + '<div class="kpis">' + '<div class="kpi azul"><div class="lbl">Salieron este día</div><div class="val">' + sum(tSal) + '</div><div class="det">' + salieron.length + ' despacho(s) · ' + cantTexto(tSal) + '</div></div>' + '<div class="kpi verde"><div class="lbl">Llegaron este día</div><div class="val">' + sum(tLle) + '</div><div class="det">' + llegaron.length + ' recepción(es) · ' + cantTexto(tLle) + '</div></div>' + '<div class="kpi rojo"><div class="lbl">No llegaron (faltantes)</div><div class="val">' + sum(tFal) + '</div><div class="det">' + (sum(tFal) ? cantTexto(tFal) : 'Sin faltantes') + '</div></div>' + '<div class="kpi ambar"><div class="lbl">En ruta ahora</div><div class="val">' + sumar('enRuta') + '</div><div class="det">' + ab.length + ' ruta(s) sin regresar</div></div>' + '<div class="kpi"><div class="lbl">En sede ahora</div><div class="val">' + sumar('enSede') + '</div><div class="det">de ' + sumar('total') + ' en inventario</div></div>' + '</div>' + (pend.length ? '<div class="aviso err fila"><span>⚠ Hay <b>' + pend.length + '</b> novedad(es) pendiente(s) por revisar.</span><span class="espacio"></span><button class="btn small no-print" data-act="vista" data-v="novedades">Ver novedades</button></div>' : '') + (!S.sede && multiSede() ? vPorSede(salieron, llegaron) : '') + '<section class="card"><div class="card-head"><h3>Canastas por tipo</h3></div><div class="tabla-wrap"><table class="tabla"><thead><tr><th>Tipo</th><th class="n">Inventario</th><th class="n">En sede</th><th class="n">En ruta</th><th class="n">Salieron</th><th class="n">Llegaron</th><th class="n">Faltantes</th></tr></thead><tbody>' + inv.map(function (x) {
       return '<tr><td><b>' + esc(x.t.nombre) + '</b></td><td class="n">' + x.total + '</td><td class="n">' + x.enSede + '</td><td class="n">' + x.enRuta + '</td><td class="n">' + (tSal[x.t.id] || 0) + '</td><td class="n">' + (tLle[x.t.id] || 0) + '</td><td class="n">' + rojo(tFal[x.t.id] || 0) + '</td></tr>';
@@ -1453,10 +1555,15 @@
   function vPorSede(salieron, llegaron) {
     var filas = sedesPermitidas().map(function (s) {
       var de = function de(l) {
-        return l.filter(function (v) {
-          return v.sedeId === s.id;
-        });
-      };
+          return l.filter(function (v) {
+            return v.sedeId === s.id;
+          });
+        },
+        deLlegada = function deLlegada(l) {
+          return l.filter(function (v) {
+            return (v.destinoSedeId || v.sedeId) === s.id;
+          });
+        };
       var inv = inventario(s.id);
       var t = function t(c) {
         return inv.reduce(function (a, x) {
@@ -1466,8 +1573,8 @@
       return {
         s: s,
         sal: sum(sumaPorTipo(de(salieron), 'salida')),
-        lle: sum(sumaPorTipo(de(llegaron), 'llegada')),
-        falt: de(llegaron).reduce(function (a, v) {
+        lle: sum(sumaPorTipo(deLlegada(llegaron), 'llegada')),
+        falt: deLlegada(llegaron).reduce(function (a, v) {
           return a + faltantesDe(v);
         }, 0),
         enRuta: t('enRuta'),
@@ -1518,8 +1625,8 @@
     var opt = function opt(v, l, sel) {
       return '<option value="' + v + '"' + (sel ? ' selected' : '') + '>' + esc(l) + '</option>';
     };
-    return '<section class="card no-print"><div class="card-head"><h2>Movimientos</h2><div class="fila">' + '<button class="btn small" data-act="exportarCSV"' + (rg.cargando ? ' disabled' : '') + '>Exportar a Excel</button><button class="btn small" data-act="imprimir">Imprimir</button></div></div>' + '<div class="filtros">' + '<label>Desde<input type="date" data-chg="filtro" data-k="desde" value="' + f.desde + '"></label>' + '<label>Hasta<input type="date" data-chg="filtro" data-k="hasta" value="' + f.hasta + '"></label>' + '<label>Ruta<select data-chg="filtro" data-k="ruta">' + opt('', 'Todas') + db.rutas.filter(enSede).sort(porNombre).map(function (r) {
-      return opt(r.id, r.nombre + (S.sede ? '' : ' — ' + nombreSede(r.sedeId)), f.ruta === r.id);
+    return '<section class="card no-print"><div class="card-head"><h2>Movimientos</h2><div class="fila">' + '<button class="btn small" data-act="exportarCSV"' + (rg.cargando ? ' disabled' : '') + '>Exportar a Excel</button><button class="btn small" data-act="imprimir">Imprimir</button></div></div>' + '<div class="filtros">' + '<label>Desde<input type="date" data-chg="filtro" data-k="desde" value="' + f.desde + '"></label>' + '<label>Hasta<input type="date" data-chg="filtro" data-k="hasta" value="' + f.hasta + '"></label>' + '<label>Ruta<select data-chg="filtro" data-k="ruta">' + opt('', 'Todas') + db.rutas.slice().sort(porNombre).map(function (r) {
+      return opt(r.id, r.nombre, f.ruta === r.id);
     }).join('') + '</select></label>' + '<label>Estado<select data-chg="filtro" data-k="estado">' + [['', 'Todos'], ['en_ruta', 'En ruta (no han llegado)'], ['cerrado', 'Completos'], ['novedad', 'Con novedad'], ['anulado', 'Anulados']].map(function (o) {
       return opt(o[0], o[1], f.estado === o[0]);
     }).join('') + '</select></label>' + '<label>Usuario<select data-chg="filtro" data-k="usuario">' + opt('', 'Todos') + usuariosVisibles().map(function (u) {
@@ -1565,9 +1672,9 @@
         return a + x[c];
       }, 0);
     };
-    return '<section class="card"><div class="card-head"><h2>Inventario de canastas' + (S.sede ? ' — ' + esc(nombreSede(S.sede)) : '') + '</h2></div>' + (S.sede ? '' : '<div class="aviso info">Está viendo el total de todas las sedes. Para registrar un conteo físico elija una sede arriba.</div>') + '<p class="muted">Parte del último <b>conteo físico</b> de cada tipo. Desde ese conteo se restan las canastas que no llegaron (salvo las recuperadas) y se suman las que llegaron de más.</p>' + '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Tipo</th><th>Último conteo</th><th class="n">Contado</th><th class="n">Faltantes</th><th class="n">Sobrantes</th><th class="n">Inventario</th><th class="n">En ruta</th><th class="n">En sede</th><th></th></tr></thead><tbody>' + inv.map(function (x) {
-      return '<tr><td><b>' + esc(x.t.nombre) + '</b>' + (x.t.activo ? '' : ' <span class="chip gris">inactivo</span>') + '</td>' + '<td class="nowrap">' + (x.sinConteo ? '<span class="chip warn">Sin conteo</span>' : x.fecha ? fmtFecha(x.fecha) : 'Varias sedes') + '</td>' + '<td class="n">' + x.base + '</td><td class="n">' + (x.perdidas ? '<b class="rojo">−' + x.perdidas + '</b>' : 0) + '</td><td class="n">' + (x.sobrantes ? '+' + x.sobrantes : 0) + '</td>' + '<td class="n"><b>' + x.total + '</b></td><td class="n">' + x.enRuta + '</td><td class="n"><b>' + x.enSede + '</b></td>' + '<td class="acc">' + (S.sede ? '<button class="btn small" data-act="conteo" data-id="' + x.t.id + '">Registrar conteo</button>' : '') + '</td></tr>';
-    }).join('') + '</tbody><tfoot><tr><td colspan="2">Total</td><td class="n">' + s('base') + '</td><td class="n">−' + s('perdidas') + '</td><td class="n">+' + s('sobrantes') + '</td><td class="n">' + s('total') + '</td><td class="n">' + s('enRuta') + '</td><td class="n">' + s('enSede') + '</td><td></td></tr></tfoot></table></div></section>';
+    return '<section class="card"><div class="card-head"><h2>Inventario de canastas' + (S.sede ? ' — ' + esc(nombreSede(S.sede)) : '') + '</h2></div>' + (S.sede ? '' : '<div class="aviso info">Está viendo el total de todas las sedes. Para registrar un conteo físico elija una sede arriba.</div>') + '<p class="muted">Parte del último <b>conteo físico</b> de cada tipo. Desde ese conteo se restan las canastas que no llegaron (salvo las recuperadas), se suman las que llegaron de más y se suman o restan los traslados recibidos entre sedes.</p>' + '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Tipo</th><th>Último conteo</th><th class="n">Contado</th><th class="n">Faltantes</th><th class="n">Sobrantes</th><th class="n">Traslados</th><th class="n">Inventario</th><th class="n">En ruta</th><th class="n">En sede</th><th></th></tr></thead><tbody>' + inv.map(function (x) {
+      return '<tr><td><b>' + esc(x.t.nombre) + '</b>' + (x.t.activo ? '' : ' <span class="chip gris">inactivo</span>') + '</td>' + '<td class="nowrap">' + (x.sinConteo ? '<span class="chip warn">Sin conteo</span>' : x.fecha ? fmtFecha(x.fecha) : 'Varias sedes') + '</td>' + '<td class="n">' + x.base + '</td><td class="n">' + (x.perdidas ? '<b class="rojo">−' + x.perdidas + '</b>' : 0) + '</td><td class="n">' + (x.sobrantes ? '+' + x.sobrantes : 0) + '</td><td class="n">' + (x.traslados > 0 ? '+' + x.traslados : x.traslados < 0 ? '<b class="rojo">−' + -x.traslados + '</b>' : 0) + '</td>' + '<td class="n"><b>' + x.total + '</b></td><td class="n">' + x.enRuta + '</td><td class="n"><b>' + x.enSede + '</b></td>' + '<td class="acc">' + (S.sede ? '<button class="btn small" data-act="conteo" data-id="' + x.t.id + '">Registrar conteo</button>' : '') + '</td></tr>';
+    }).join('') + '</tbody><tfoot><tr><td colspan="2">Total</td><td class="n">' + s('base') + '</td><td class="n">−' + s('perdidas') + '</td><td class="n">+' + s('sobrantes') + '</td><td class="n">' + s('traslados') + '</td><td class="n">' + s('total') + '</td><td class="n">' + s('enRuta') + '</td><td class="n">' + s('enSede') + '</td><td></td></tr></tfoot></table></div></section>';
   }
   var CRUD = {
     sedes: {
@@ -1635,7 +1742,7 @@
     }
   };
   function vConfig() {
-    var sub = esGeneral() ? [['sedes', 'Sedes'], ['rutas', 'Rutas'], ['usuarios', 'Usuarios'], ['tipos', 'Tipos de canasta'], ['motivos', 'Motivos'], ['general', 'General'], ['equipos', 'Equipos autorizados']] : [['rutas', 'Rutas'], ['usuarios', 'Usuarios'], ['equipos', 'Equipos autorizados']];
+    var sub = esGeneral() ? [['sedes', 'Sedes'], ['rutas', 'Rutas'], ['usuarios', 'Usuarios'], ['tipos', 'Tipos de canasta'], ['motivos', 'Motivos'], ['general', 'General'], ['equipos', 'Equipos autorizados']] : [['usuarios', 'Usuarios'], ['equipos', 'Equipos autorizados']];
     if (!sub.some(function (o) {
       return o[0] === S.cfg;
     })) S.cfg = sub[0][0];
@@ -1650,15 +1757,9 @@
   };
   function vCrud(key) {
     var c = CRUD[key];
-    var esRutas = key === 'rutas',
-      conSede = esRutas && !S.sede;
+    var conSede = false;
     var items = key === 'tipos' ? tiposOrden(db[key]) : db[key].slice().sort(porNombre);
-    if (esRutas) items = items.filter(function (r) {
-      return enSede(r) && sedesPermitidas().some(function (s) {
-        return s.id === r.sedeId;
-      });
-    });
-    return '<section class="card"><div class="card-head"><h2>' + c.titulo + (esRutas && S.sede ? ' — ' + esc(nombreSede(S.sede)) : '') + '</h2>' + '<button class="btn primary" data-act="crudNuevo" data-k="' + key + '">+ Nuev' + (c.sing === 'sede' || c.sing === 'ruta' ? 'a ' : 'o ') + c.sing + '</button></div>' + (items.length ? '<div class="tabla-wrap"><table class="tabla"><thead><tr>' + (conSede ? '<th>Sede</th>' : '') + c.cols.map(function (x) {
+    return '<section class="card"><div class="card-head"><h2>' + c.titulo + '</h2>' + (key === 'rutas' ? '<span class="muted">Las mismas para todas las sedes</span>' : '') + '<button class="btn primary" data-act="crudNuevo" data-k="' + key + '">+ Nuev' + (c.sing === 'sede' || c.sing === 'ruta' ? 'a ' : 'o ') + c.sing + '</button></div>' + (items.length ? '<div class="tabla-wrap"><table class="tabla"><thead><tr>' + (conSede ? '<th>Sede</th>' : '') + c.cols.map(function (x) {
       return '<th>' + x[1] + '</th>';
     }).join('') + '<th>Estado</th><th></th></tr></thead><tbody>' + items.map(function (it) {
       return '<tr class="' + (it.activo ? '' : 'anulado') + '">' + (conSede ? '<td>' + esc(nombreSede(it.sedeId)) + '</td>' : '') + c.cols.map(function (x) {
@@ -1688,7 +1789,7 @@
     var lista = usuariosVisibles().filter(function (u) {
       return !S.sede || !u.sedeId || u.sedeId === S.sede;
     });
-    return '<section class="card"><div class="card-head"><h2>Usuarios</h2><button class="btn primary" data-act="usuarioNuevo">+ Nuevo usuario</button></div>' + '<p class="muted">Cada persona entra con su cédula; así queda registrado quién dio cada salida y llegada. ' + 'El <b>operador</b> solo puede registrar salidas y llegadas. Al <b>administrador</b> se le asignan los módulos que puede usar.</p>' + '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Cédula</th><th>Nombre</th><th>Rol</th><th>Sede</th><th>Módulos</th><th>Clave</th><th>Estado</th><th></th></tr></thead><tbody>' + lista.map(function (u) {
+    return '<section class="card"><div class="card-head"><h2>Usuarios</h2><div class="fila"><button class="btn" data-act="usuariosLote">⇪ Cargar varios</button> ' + '<button class="btn primary" data-act="usuarioNuevo">+ Nuevo usuario</button></div></div>' + '<p class="muted">Cada persona entra con su cédula; así queda registrado quién dio cada salida y llegada. ' + 'El <b>operador</b> solo puede registrar salidas y llegadas. Al <b>administrador</b> se le asignan los módulos que puede usar.</p>' + '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Cédula</th><th>Nombre</th><th>Rol</th><th>Sede</th><th>Módulos</th><th>Clave</th><th>Estado</th><th></th></tr></thead><tbody>' + lista.map(function (u) {
       return '<tr class="' + (u.activo ? '' : 'anulado') + '"><td>' + esc(u.cedula) + '</td><td>' + esc(u.nombre) + '</td>' + '<td>' + (u.rol === 'admin' ? '<span class="chip info">Administrador</span>' : 'Operador') + '</td>' + '<td>' + (u.sedeId ? esc(nombreSede(u.sedeId)) : '<span class="chip ok">Todas</span>') + '</td><td><small>' + esc(textoModulos(u)) + '</small></td>' + '<td>' + (u.claveHash ? 'Sí' : 'No') + '</td><td>' + chipActivo(u.activo) + '</td>' + '<td class="acc"><button class="btn small" data-act="usuarioEditar" data-id="' + u.id + '">Editar</button> <button class="btn small" data-act="toggleActivo" data-k="usuarios" data-id="' + u.id + '">' + (u.activo ? 'Desactivar' : 'Activar') + '</button></td></tr>';
     }).join('') + '</tbody></table></div></section>';
   }
@@ -1712,6 +1813,136 @@
     }).map(function (m) {
       return '<label class="check"><input type="checkbox" name="mod_' + m[0] + '"' + (mods.indexOf(m[0]) >= 0 ? ' checked' : '') + '> ' + m[1] + '</label>';
     }).join('') + '</div>' + '<label>' + (nuevo ? 'Clave' : 'Nueva clave') + '<input name="clave" type="password"><span class="help">' + (nuevo ? 'Obligatoria para administradores. Opcional para operadores.' : 'Déjela vacía para no cambiarla.') + '</span></label>' + (!nuevo && u.claveHash ? '<label class="check"><input type="checkbox" name="quitarClave"> Quitar la clave (solo operadores)</label>' : '');
+  }
+  function parsearLote(txt) {
+    var ok = [],
+      err = [],
+      vistos = {};
+    var existentes = mapa(db.usuarios.map(function (u) {
+      return u.cedula;
+    }));
+    var limpiaCed = function limpiaCed(c) {
+      return String(c || '').replace(/[\s.\-]/g, '');
+    };
+    var esCed = function esCed(c) {
+      return /^[0-9A-Za-z]{3,20}$/.test(c) && /\d/.test(c);
+    };
+    String(txt || '').split(/\r?\n/).forEach(function (linea, i) {
+      var t = linea.replace(/ /g, ' ').trim();
+      if (!t) return;
+      var a, b;
+      var sep = t.search(/[\t;,]/);
+      if (sep >= 0) {
+        a = t.slice(0, sep);
+        b = t.slice(sep + 1).split(/[\t;]/)[0];
+      } else {
+        var m = t.match(/^(\S+)\s+(.+)$/);
+        if (m) {
+          a = m[1];
+          b = m[2];
+        } else {
+          a = t;
+          b = '';
+        }
+      }
+      var ced = limpiaCed(a),
+        nom = String(b || '').replace(/\s+/g, ' ').trim();
+      if (!esCed(ced) && esCed(limpiaCed(b))) {
+        ced = limpiaCed(b);
+        nom = String(a).replace(/\s+/g, ' ').trim();
+      }
+      if (i === 0 && /c[eé]dula|documento|nombre/i.test(t)) return;
+      if (!esCed(ced)) {
+        err.push({
+          linea: i + 1,
+          texto: t,
+          motivo: 'Cédula no válida'
+        });
+        return;
+      }
+      if (nom.length < 3) {
+        err.push({
+          linea: i + 1,
+          texto: t,
+          motivo: 'Falta el nombre'
+        });
+        return;
+      }
+      if (vistos[ced]) {
+        err.push({
+          linea: i + 1,
+          texto: t,
+          motivo: 'Cédula repetida en la lista'
+        });
+        return;
+      }
+      vistos[ced] = true;
+      ok.push({
+        cedula: ced,
+        nombre: nom,
+        existe: !!existentes[ced]
+      });
+    });
+    return {
+      ok: ok,
+      err: err
+    };
+  }
+  function vistaLote(p) {
+    var nuevos = p.ok.filter(function (x) {
+        return !x.existe;
+      }),
+      ya = p.ok.filter(function (x) {
+        return x.existe;
+      });
+    if (!p.ok.length && !p.err.length) return '<p class="muted">Aquí verá la lista antes de guardar.</p>';
+    return '<p><span class="chip ok">' + nuevos.length + ' nuevo(s)</span> ' + (ya.length ? '<span class="chip gris">' + ya.length + ' ya existen</span> ' : '') + (p.err.length ? '<span class="chip err">' + p.err.length + ' con error</span>' : '') + '</p>' + '<div class="lote-lista">' + p.err.map(function (x) {
+      return '<div class="lote-fila err"><span>Línea ' + x.linea + ': ' + esc(x.texto) + '</span><b>' + x.motivo + '</b></div>';
+    }).join('') + p.ok.slice(0, 300).map(function (x) {
+      return '<div class="lote-fila' + (x.existe ? ' ya' : '') + '"><span><b>' + esc(x.cedula) + '</b> · ' + esc(x.nombre) + '</span>' + (x.existe ? '<small>ya existe</small>' : '') + '</div>';
+    }).join('') + (p.ok.length > 300 ? '<div class="lote-fila"><small>… y ' + (p.ok.length - 300) + ' más</small></div>' : '') + '</div>';
+  }
+  function abrirLote() {
+    var opcionesSede = (esGeneral() ? '<option value="">Todas las sedes</option>' : '') + sedesActivas().filter(function (s) {
+      return esGeneral() || s.id === sesion.sedeId;
+    }).map(function (s) {
+      return '<option value="' + s.id + '"' + (S.sede === s.id ? ' selected' : '') + '>' + esc(s.nombre) + '</option>';
+    }).join('');
+    abrirModal('Cargar varios usuarios', '<p>Copie las dos columnas de Excel (<b>cédula</b> y <b>nombre</b>) y péguelas aquí. También puede escribirlas: una persona por línea, ' + 'separando con coma, punto y coma o tabulación.</p>' + '<label>Lista de usuarios<textarea name="lote" data-in="loteTexto" rows="7" placeholder="1001234567, Juan Pérez&#10;1009876543, María Gómez"></textarea></label>' + '<label>Sede de estos usuarios<select name="sedeLote">' + opcionesSede + '</select></label>' + '<p class="help">Se crean como <b>operadores</b> (solo registran salidas y llegadas, entran con la cédula). Si alguno debe ser administrador, edítelo después. ' + 'Las cédulas que ya existen no se modifican.</p>' + '<div id="lotePrev"><p class="muted">Aquí verá la lista antes de guardar.</p></div>', [{
+      txt: 'Cancelar',
+      cls: 'ghost'
+    }, {
+      txt: 'Crear usuarios',
+      cls: 'primary',
+      fn: function fn(m) {
+        var p = parsearLote($('[name=lote]', m).value),
+          nuevos = p.ok.filter(function (x) {
+            return !x.existe;
+          });
+        if (!nuevos.length) {
+          toast(p.ok.length ? 'Todas las cédulas de la lista ya existen' : 'Pegue la lista de usuarios', 'error');
+          return false;
+        }
+        if (p.err.length && !window.confirm(p.err.length + ' línea(s) tienen error y no se cargarán. ¿Crear los ' + nuevos.length + ' usuarios correctos?')) return false;
+        var sedeLote = $('[name=sedeLote]', m).value || null;
+        return accionAdmin('usuarios_lote', {
+          sedeId: sedeLote,
+          lista: nuevos.map(function (x) {
+            return {
+              cedula: x.cedula,
+              nombre: x.nombre
+            };
+          })
+        }).then(function (r) {
+          var rep = r.repetidos || [];
+          var ocultos = S.sede && sedeLote && sedeLote !== S.sede;
+          abrirModal('Usuarios cargados', '<div class="aviso info"><b>' + r.creados + '</b> usuario(s) creado(s) en <b>' + esc(sedeLote ? nombreSede(sedeLote) : 'todas las sedes') + '</b>.</div>' + (ocultos ? '<p>Para verlos en la lista elija <b>' + esc(nombreSede(sedeLote)) + '</b> o <b>Todas las sedes</b> arriba, junto al nombre.</p>' : '') + (rep.length ? '<p>' + rep.length + ' ya existían y no se modificaron:</p><div class="lote-lista">' + rep.map(function (x) {
+            return '<div class="lote-fila ya"><span>' + esc(x.cedula) + ' · ' + esc(x.nombre) + '</span></div>';
+          }).join('') + '</div>' : ''));
+          return false;
+        });
+      }
+    }]);
   }
   function vGeneral() {
     var c = db.config;
@@ -1854,6 +2085,14 @@
       render();
       enfocarPaso();
     },
+    recibirTraslado: function recibirTraslado(el) {
+      resetReg();
+      S.reg.viajeId = el.dataset.id;
+      S.reg.mov = 'llegada';
+      render();
+      window.scrollTo(0, 0);
+      enfocarPaso();
+    },
     cambiarRutaB: function cambiarRutaB() {
       resetReg();
       render();
@@ -1876,6 +2115,7 @@
       actualizarConteo();
     },
     guardarSalida: function guardarSalida() {
+      if (S.reg.traslado) return guardarTraslado();
       var ruta = rutaPorId(S.reg.rutaId);
       if (!ruta) {
         toast('Seleccione la ruta', 'error');
@@ -1892,7 +2132,7 @@
         render();
         return;
       }
-      confirmar('Confirmar salida', '<dl class="resumen-reg"><dt>Sede</dt><dd>' + esc(nombreSede(ruta.sedeId)) + '</dd><dt>Ruta</dt><dd>' + esc(ruta.nombre) + '</dd>' + '<dt>Movimiento</dt><dd>⬆ SALIDA</dd><dt>Registra</dt><dd><b>' + esc(sesion.nombre) + '</b> · CC ' + esc(sesion.cedula) + '</dd></dl>' + tablaCant(cant) + '<p class="espacio-v">¿Los datos son correctos? Después no se pueden modificar.</p>', 'Sí, registrar salida', function () {
+      confirmar('Confirmar salida', '<dl class="resumen-reg"><dt>Sede</dt><dd>' + esc(nombreSede(S.sede)) + '</dd><dt>Ruta</dt><dd>' + esc(ruta.nombre) + '</dd>' + '<dt>Movimiento</dt><dd>⬆ SALIDA</dd><dt>Registra</dt><dd><b>' + esc(sesion.nombre) + '</b> · CC ' + esc(sesion.cedula) + '</dd></dl>' + tablaCant(cant) + '<p class="espacio-v">¿Los datos son correctos? Después no se pueden modificar.</p>', 'Sí, registrar salida', function () {
         if (abiertoDeRuta(ruta.id)) {
           toast('Esta ruta ya tiene una salida sin llegada', 'error');
           return;
@@ -1900,7 +2140,7 @@
         var id = uuid();
         agregarOp('salida', {
           id: id,
-          sedeId: ruta.sedeId,
+          sedeId: S.sede,
           rutaId: ruta.id,
           rutaNombre: ruta.nombre,
           salida: cant,
@@ -1916,9 +2156,9 @@
       });
     },
     guardarLlegada: function guardarLlegada() {
-      var v = abiertoDeRuta(S.reg.rutaId);
+      var v = viajeLlegada();
       if (!v) {
-        toast('Esta ruta ya no tiene salida pendiente', 'error');
+        toast('Este despacho ya no tiene llegada pendiente', 'error');
         resetReg();
         render();
         return;
@@ -1955,8 +2195,8 @@
         return m.id === S.reg.motivoId;
       }) : null;
       confirmar(hay ? 'Confirmar llegada CON NOVEDAD' : 'Confirmar llegada', '<dl class="resumen-reg"><dt>Sede</dt><dd>' + esc(nombreSede(v.sedeId)) + '</dd><dt>Ruta</dt><dd>' + esc(v.rutaNombre) + '</dd>' + '<dt>Movimiento</dt><dd>⬇ LLEGADA</dd><dt>Recibe</dt><dd><b>' + esc(sesion.nombre) + '</b> · CC ' + esc(sesion.cedula) + '</dd>' + (hay ? '<dt>Motivo</dt><dd>' + esc(motivo.nombre) + '</dd><dt>Observación</dt><dd>' + esc(S.reg.obs.trim()) + '</dd>' : '') + '</dl>' + tablaCant(v.salida, cant, mostrar) + '<p class="espacio-v">¿Los datos son correctos? Después no se pueden modificar.</p>', 'Sí, registrar llegada', function () {
-        if (!abiertoDeRuta(S.reg.rutaId)) {
-          toast('Esta ruta ya no tiene salida pendiente', 'error');
+        if (!viajeLlegada()) {
+          toast('Este despacho ya no tiene llegada pendiente', 'error');
           return;
         }
         agregarOp('llegada', {
@@ -2079,6 +2319,9 @@
     usuarioNuevo: function usuarioNuevo() {
       return abrirUsuario(null);
     },
+    usuariosLote: function usuariosLote() {
+      return abrirLote();
+    },
     usuarioEditar: function usuarioEditar(el) {
       return abrirUsuario(db.usuarios.find(function (u) {
         return u.id === el.dataset.id;
@@ -2162,13 +2405,6 @@
   function abrirCrud(key, item) {
     var c = CRUD[key];
     var extra = '';
-    if (key === 'rutas') {
-      var actual = item ? item.sedeId : S.sede;
-      var opciones = sedesPermitidas();
-      extra = '<label>Sede *<select name="sedeId">' + (opciones.length > 1 && !actual ? '<option value="">— Seleccione —</option>' : '') + opciones.map(function (s) {
-        return '<option value="' + s.id + '"' + (actual === s.id ? ' selected' : '') + '>' + esc(s.nombre) + '</option>';
-      }).join('') + '</select></label>';
-    }
     abrirModal((item ? 'Editar ' : c.sing === 'sede' || c.sing === 'ruta' ? 'Nueva ' : 'Nuevo ') + c.sing, extra + formCampos(c.campos, item || (key === 'tipos' ? {
       orden: db.tipos.length + 1
     } : {})), [{
@@ -2181,13 +2417,6 @@
         var vals = {
           id: item ? item.id : null
         };
-        if (key === 'rutas') {
-          vals.sedeId = $('[name=sedeId]', m).value;
-          if (!vals.sedeId) {
-            toast('Seleccione la sede de la ruta', 'error');
-            return false;
-          }
-        }
         for (var i = 0; i < c.campos.length; i++) {
           var f = c.campos[i],
             inp = $('[name=' + f.k + ']', m),
@@ -2314,7 +2543,7 @@
     setup: function setup(f) {
       var d = leerForm(f),
         cedula = limpiarCedula(d.cedula);
-      if (!d.sede.trim() || !cedula || !d.nombre.trim() || !d.equipo.trim()) {
+      if (!d.sede.trim() || !cedula || !d.nombre.trim()) {
         toast('Complete todos los campos', 'error');
         return;
       }
@@ -2332,7 +2561,7 @@
         p_cedula: cedula,
         p_nombre: d.nombre.trim(),
         p_clave_hash: hashClave(cedula, d.clave),
-        p_dispositivo: d.equipo.trim()
+        p_dispositivo: nombreEquipo()
       }).then(function (r) {
         return activado(r.token, 'Sistema creado. Ingrese con su cédula y cree las rutas.');
       }, function (e) {
@@ -2343,7 +2572,7 @@
     activar: function activar(f) {
       var d = leerForm(f),
         cedula = limpiarCedula(d.cedula);
-      if (!d.equipo.trim() || !cedula || !d.clave) {
+      if (!cedula || !d.clave) {
         toast('Complete todos los campos', 'error');
         return;
       }
@@ -2352,7 +2581,7 @@
         return rpc('cc_activar', {
           p_cedula: cedula,
           p_clave_hash: h,
-          p_dispositivo: d.equipo.trim(),
+          p_dispositivo: nombreEquipo(),
           p_sede: sede || null
         }).then(function (r) {
           return activado(r.token, 'Equipo activado');
@@ -2466,6 +2695,10 @@
     motivo: function motivo(el) {
       S.reg.motivoId = el.value;
     },
+    loteTexto: function loteTexto(el) {
+      var b = $('#lotePrev');
+      if (b) b.innerHTML = vistaLote(parsearLote(el.value));
+    },
     obs: function obs(el) {
       S.reg.obs = el.value;
       actualizarConteo();
@@ -2499,6 +2732,20 @@
   var CHANGE = {
     sede: function sede(el) {
       return cambiarSede(el.value);
+    },
+    trasladoReg: function trasladoReg(el) {
+      var si = el.checked;
+      resetReg();
+      S.reg.traslado = si;
+      render();
+      var d = $('#selDestino');
+      if (d) d.focus();
+    },
+    destinoReg: function destinoReg(el) {
+      S.reg.destinoId = el.value;
+      S.reg.cant = {};
+      render();
+      enfocarPaso();
     },
     rolUsuario: function rolUsuario(el) {
       var b = $('#modBox');
