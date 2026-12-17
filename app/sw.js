@@ -1,6 +1,6 @@
 /* Service worker: guarda la app en el equipo para que abra sin internet.
    Escrito en ES5 (Chrome antiguo). La VERSION la actualiza `npm run build`. */
-var VERSION = 'canastas-a524b690b5';
+var VERSION = 'canastas-5c9cb72dde';
 var ARCHIVOS = [
   './',
   './index.html',
