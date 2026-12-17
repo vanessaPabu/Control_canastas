@@ -33,24 +33,49 @@ self.addEventListener('activate', function (e) {
   );
 });
 
-// Archivos de la app: primero la copia local (abre sin red) y se actualiza en segundo plano.
+// Archivos de la app: primero se busca la versión nueva en internet (así cada publicación
+// se ve de inmediato). Si no hay señal o tarda más de 4 s, se usa la copia guardada en el equipo.
 // Las llamadas a Supabase (otro dominio) no pasan por aquí.
+var ESPERA_RED = 4000;
+
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   if (e.request.url.indexOf(self.location.origin) !== 0) return;
   if (/offline\.appcache$/.test(e.request.url)) return;
+  var esPagina = e.request.mode === 'navigate';
   e.respondWith(
     caches.open(VERSION).then(function (cache) {
-      return cache.match(e.request).then(function (local) {
-        var red = fetch(e.request).then(function (resp) {
-          if (resp && resp.ok) cache.put(e.request, resp.clone());
+      var copiaLocal = function () {
+        return cache.match(e.request).then(function (local) {
+          if (local) return local;
+          if (esPagina) return cache.match('./index.html');
+          return null;
+        });
+      };
+      var red = fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (resp) {
+        if (resp && resp.ok) {
+          cache.put(esPagina ? './index.html' : e.request, resp.clone());
           return resp;
-        })['catch'](function () { return null; });
-        if (local) return local;
-        return red.then(function (resp) {
-          if (resp) return resp;
-          if (e.request.mode === 'navigate') return cache.match('./index.html');
-          return new Response('', { status: 504 });
+        }
+        return copiaLocal().then(function (local) { return local || resp; });
+      });
+      return new Promise(function (resolver) {
+        var listo = false;
+        var usarLocal = function () {
+          copiaLocal().then(function (local) {
+            if (listo) return;
+            if (local) { listo = true; resolver(local); }
+          });
+        };
+        var t = setTimeout(usarLocal, ESPERA_RED);
+        red.then(function (resp) {
+          clearTimeout(t);
+          if (!listo) { listo = true; resolver(resp); }
+        })['catch'](function () {
+          clearTimeout(t);
+          copiaLocal().then(function (local) {
+            if (!listo) { listo = true; resolver(local || new Response('', { status: 504 })); }
+          });
         });
       });
     })
