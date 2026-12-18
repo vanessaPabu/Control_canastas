@@ -373,3 +373,15 @@ table.tabla { width: 100%; border-collapse: collapse; font-size: .92em; }
   .solo-print { display: block !important; }
 }
 .solo-print { display: none; }
+
+/* Corrección de registros */
+.tabla th.sel, .tabla td.sel { width: 1%; text-align: center; padding-left: .5em; padding-right: .5em; }
+.tabla .sel input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; vertical-align: middle; }
+.tabla tr.marcado td { background: #eaf6ef; }
+.sel-bar { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; -webkit-justify-content: space-between; justify-content: space-between; margin: 0 0 .8em; padding: .5em .7em; border: 1px solid #16794a; border-radius: 10px; background: #eaf6ef; }
+.sel-bar > span { margin: .2em 0; }
+.sel-bar .fila { margin: -.3em; }
+.cant-edit { width: 6em; max-width: 100%; text-align: right; margin: 0; }
+.historial { border-top: 1px solid #dde3e0; padding-top: .6em; }
+.hist-item { padding: .5em 0; border-bottom: 1px dashed #dde3e0; word-wrap: break-word; overflow-wrap: break-word; }
+.hist-item small { display: block; }
